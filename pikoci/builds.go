@@ -845,14 +845,15 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 	var createdStatus build.Status
 	err := q.StartUoW(ctx, func(uow unitwork.UnitOfWork) error {
 		if j.SquashPending {
-			// Only create a build that is strictly newer than every queued
-			// one, so squashing never drops a newer version for an older one.
+			// Only create a build that brings a newer version than every
+			// queued or running one, so squashing never drops a newer version
+			// for an older one.
 			active, err := uow.Builds().FindActiveBuilds(ctx, tc, pn, j.Name, math.MaxUint32)
 			if err != nil {
 				return fmt.Errorf("FindActiveBuilds: %w", err)
 			}
 			for _, ab := range active {
-				if ab.Status == build.Started || ab.RetrySourceBuildID != 0 {
+				if ab.RetrySourceBuildID != 0 {
 					continue
 				}
 				pinned, err := uow.Builds().FindGetVersions(ctx, ab.ID)
@@ -866,9 +867,6 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 						continue
 					}
 					compared = true
-					if c.versionID < pv {
-						return nil
-					}
 					if c.versionID > pv {
 						newer = true
 					}

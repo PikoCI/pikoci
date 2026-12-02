@@ -59,7 +59,8 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	}
 
 	if count >= j.ApproveCount {
-		if j.SquashPending && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
+		squash := j.SquashPending && !j.Interruptible
+		if squash && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
 			return q.cancelSupersededBuild(ctx, pc, jn, b, build.WaitingForApproval)
 		}
 		if err := q.Builds.SetStatusIf(ctx, b.ID, build.WaitingForApproval, build.Pending, ""); err != nil {
@@ -68,7 +69,7 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 			}
 			return fmt.Errorf("failed to transition build to pending: %w", err)
 		}
-		if j.SquashPending {
+		if squash {
 			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
 			if q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
 				return q.cancelSupersededBuild(ctx, pc, jn, b, build.Pending)

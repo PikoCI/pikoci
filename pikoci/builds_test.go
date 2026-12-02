@@ -1729,7 +1729,7 @@ func TestEvaluateDownstreamJobs_SquashPending_ReplacesStalePending(t *testing.T)
 		{ID: 7, BuildNumber: "0.1", Status: build.Pending, RetrySourceBuildID: 1},
 		{ID: 8, BuildNumber: "1", Status: build.Started},
 		{ID: 9, BuildNumber: "2", Status: build.Pending},
-	}, map[uint32]map[string]uint32{9: {"repo": 42}})
+	}, map[uint32]map[string]uint32{8: {"repo": 41}, 9: {"repo": 42}})
 	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "deploy", gomock.Any()).
 		Return(uint32(10), "3", nil)
 	s.Builds.EXPECT().InsertGetVersion(ctx, "main", "my-pipeline", "deploy", uint32(10), "repo", uint32(43)).Return(nil)
@@ -1751,8 +1751,9 @@ func TestEvaluateDownstreamJobs_SquashPending_KeepsWhenNotNewer(t *testing.T) {
 		active    []*build.Build
 		pins      map[uint32]map[string]uint32
 	}{
-		"same version":  {42, []*build.Build{{ID: 9, Status: build.Pending}}, map[uint32]map[string]uint32{9: {"repo": 42}}},
-		"older version": {41, []*build.Build{{ID: 9, Status: build.Pending}}, map[uint32]map[string]uint32{9: {"repo": 42}}},
+		"same version":               {42, []*build.Build{{ID: 9, Status: build.Pending}}, map[uint32]map[string]uint32{9: {"repo": 42}}},
+		"older version":              {41, []*build.Build{{ID: 9, Status: build.Pending}}, map[uint32]map[string]uint32{9: {"repo": 42}}},
+		"older than a running build": {41, []*build.Build{{ID: 8, Status: build.Started}}, map[uint32]map[string]uint32{8: {"repo": 42}}},
 		"older than a newer queued build": {43, []*build.Build{
 			{ID: 8, Status: build.Pending},
 			{ID: 9, Status: build.WaitingForApproval},
