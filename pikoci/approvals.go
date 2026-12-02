@@ -62,6 +62,9 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 		if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
 			return fmt.Errorf("failed to transition build to pending: %w", err)
 		}
+		if j.SquashPending {
+			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
+		}
 		q.Notifier.Notify()
 	}
 

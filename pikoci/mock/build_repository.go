@@ -57,6 +57,20 @@ func (mr *BuildRepositoryMockRecorder) AggregateStatusByVersionIDs(ctx, versionI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AggregateStatusByVersionIDs", reflect.TypeOf((*BuildRepository)(nil).AggregateStatusByVersionIDs), ctx, versionIDs)
 }
 
+// CancelPending mocks base method.
+func (m *BuildRepository) CancelPending(ctx context.Context, buildID uint32, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelPending", ctx, buildID, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelPending indicates an expected call of CancelPending.
+func (mr *BuildRepositoryMockRecorder) CancelPending(ctx, buildID, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelPending", reflect.TypeOf((*BuildRepository)(nil).CancelPending), ctx, buildID, reason)
+}
+
 // CountApprovals mocks base method.
 func (m *BuildRepository) CountApprovals(ctx context.Context, buildID uint32) (int, error) {
 	m.ctrl.T.Helper()

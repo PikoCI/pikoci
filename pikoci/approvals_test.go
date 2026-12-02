@@ -38,6 +38,30 @@ func TestApproveBuild_HappyPath(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestApproveBuild_SquashPending_CancelsOlderPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Builds.EXPECT().Find(ctx, "main", "pp", "jn", "5").Return(&build.Build{
+		ID: 5, BuildNumber: "5", Status: build.WaitingForApproval,
+	}, nil)
+	s.Jobs.EXPECT().Find(ctx, "main", "pp", "jn").Return(&job.Job{
+		Name: "jn", ApproveLabel: "deploy", ApproveCount: 1, SquashPending: true,
+	}, nil)
+	s.Builds.EXPECT().CreateApproval(ctx, uint32(5), "alice", "approved", "LGTM").Return(nil)
+	s.Builds.EXPECT().CountApprovals(ctx, uint32(5)).Return(1, nil)
+	s.Builds.EXPECT().Update(ctx, "main", "pp", "jn", "5", gomock.Any()).Return(nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "pp", "jn", uint32(5)).Return([]*build.Build{
+		{ID: 3, BuildNumber: "3", Status: build.WaitingForApproval},
+		{ID: 4, BuildNumber: "4", Status: build.Pending},
+	}, nil)
+	s.Builds.EXPECT().CancelPending(ctx, uint32(4), "superseded by newer build").Return(nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "5", "alice", "LGTM")
+	require.NoError(t, err)
+}
+
 func TestApproveBuild_MultiApproval(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	s := newService(ctrl)

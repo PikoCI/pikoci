@@ -2,6 +2,7 @@ package pikoci_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1452,12 +1453,7 @@ func TestCreateJobBuild_Interruptible_CancelsPending(t *testing.T) {
 		Return([]*build.Build{
 			{ID: 2, BuildNumber: "2", Status: build.Pending},
 		}, nil)
-	s.Builds.EXPECT().Update(ctx, "main", "my-pipeline", "my-job", "2", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _, _, _, _ string, b build.Build) error {
-			assert.Equal(t, build.Cancelled, b.Status)
-			assert.Equal(t, "superseded by newer build", b.Error)
-			return nil
-		})
+	s.Builds.EXPECT().CancelPending(ctx, uint32(2), "superseded by newer build").Return(nil)
 
 	b, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
 	require.NoError(t, err)
@@ -1496,14 +1492,7 @@ func TestCreateJobBuild_SquashPending_CancelsOnlyOlderPending(t *testing.T) {
 			{ID: 3, BuildNumber: "3", Status: build.WaitingForApproval},
 			{ID: 4, BuildNumber: "4", Status: build.Pending},
 		}, nil)
-	// Only the pending build is cancelled; gomock fails on an Update of 2 or 3.
-	s.Builds.EXPECT().Update(ctx, "main", "my-pipeline", "my-job", "4", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _, _, _, _ string, b build.Build) error {
-			assert.Equal(t, build.Cancelled, b.Status)
-			assert.Equal(t, "superseded by newer build", b.Error)
-			assert.Zero(t, b.Duration)
-			return nil
-		})
+	s.Builds.EXPECT().CancelPending(ctx, uint32(4), "superseded by newer build").Return(nil)
 
 	b, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
 	require.NoError(t, err)
@@ -1533,7 +1522,7 @@ func TestCreateJobBuild_InterruptibleAndSquashPending_CancelsRunningToo(t *testi
 	require.NoError(t, err)
 }
 
-func TestCreateRetryJobBuild_SquashPending_CancelsOlderPending(t *testing.T) {
+func TestCreateRetryJobBuild_SquashPending_KeepsPending(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	s := newService(ctrl)
 	ctx := context.TODO()
@@ -1542,17 +1531,72 @@ func TestCreateRetryJobBuild_SquashPending_CancelsOlderPending(t *testing.T) {
 		Return(&job.Job{Name: "my-job", SquashPending: true}, nil)
 	s.Builds.EXPECT().CreateRetry(ctx, "main", "my-pipeline", "my-job", "3", gomock.Any()).
 		Return(uint32(10), "3.1", nil)
-	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "my-pipeline", "my-job", uint32(10)).
+
+	_, err := s.S.CreateRetryJobBuild(ctx, "main", "my-pipeline", "my-job", "3", build.Build{})
+	require.NoError(t, err)
+}
+
+func TestCreateJobBuild_SquashPending_WaitingForApprovalKeepsPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Jobs.EXPECT().Find(ctx, "main", "my-pipeline", "my-job").
+		Return(&job.Job{Name: "my-job", SquashPending: true, ApproveLabel: "deploy", ApproveCount: 1}, nil)
+	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "my-job", gomock.Any()).
+		Return(uint32(5), "5", nil)
+	s.Pipelines.EXPECT().Find(ctx, "main", "my-pipeline").Return(nil, fmt.Errorf("not found"))
+
+	b, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
+	require.NoError(t, err)
+	assert.Equal(t, build.WaitingForApproval, b.Status)
+}
+
+func TestCreateJobBuild_SquashPending_SkipsBuildThatStarted(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Jobs.EXPECT().Find(ctx, "main", "my-pipeline", "my-job").
+		Return(&job.Job{Name: "my-job", SquashPending: true}, nil)
+	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "my-job", gomock.Any()).
+		Return(uint32(5), "5", nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "my-pipeline", "my-job", uint32(5)).
 		Return([]*build.Build{
 			{ID: 4, BuildNumber: "4", Status: build.Pending},
 		}, nil)
+	s.Builds.EXPECT().CancelPending(ctx, uint32(4), "superseded by newer build").
+		Return(fmt.Errorf("build 4: %w", build.ErrNotPending))
+
+	_, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
+	require.NoError(t, err)
+}
+
+func TestCreateJobBuild_Interruptible_CancelsBuildThatStarted(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Jobs.EXPECT().Find(ctx, "main", "my-pipeline", "my-job").
+		Return(&job.Job{Name: "my-job", Interruptible: true}, nil)
+	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "my-job", gomock.Any()).
+		Return(uint32(5), "5", nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "my-pipeline", "my-job", uint32(5)).
+		Return([]*build.Build{
+			{ID: 4, BuildNumber: "4", Status: build.Pending},
+		}, nil)
+	s.Builds.EXPECT().CancelPending(ctx, uint32(4), "superseded by newer build").
+		Return(fmt.Errorf("build 4: %w", build.ErrNotPending))
+	s.Builds.EXPECT().FindByID(ctx, uint32(4)).
+		Return(&build.Build{ID: 4, BuildNumber: "4", Status: build.Started}, nil)
 	s.Builds.EXPECT().Update(ctx, "main", "my-pipeline", "my-job", "4", gomock.Any()).
 		DoAndReturn(func(_ context.Context, _, _, _, _ string, b build.Build) error {
 			assert.Equal(t, build.Cancelled, b.Status)
+			assert.Equal(t, "superseded by newer build", b.Error)
 			return nil
 		})
 
-	_, err := s.S.CreateRetryJobBuild(ctx, "main", "my-pipeline", "my-job", "3", build.Build{})
+	_, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
 	require.NoError(t, err)
 }
 
@@ -1570,11 +1614,7 @@ func TestCreateRetryJobBuild_Interruptible_CancelsOlder(t *testing.T) {
 		Return([]*build.Build{
 			{ID: 4, BuildNumber: "4", Status: build.Pending},
 		}, nil)
-	s.Builds.EXPECT().Update(ctx, "main", "my-pipeline", "my-job", "4", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _, _, _, _ string, b build.Build) error {
-			assert.Equal(t, build.Cancelled, b.Status)
-			return nil
-		})
+	s.Builds.EXPECT().CancelPending(ctx, uint32(4), "superseded by newer build").Return(nil)
 
 	b, err := s.S.CreateRetryJobBuild(ctx, "main", "my-pipeline", "my-job", "3", build.Build{})
 	require.NoError(t, err)

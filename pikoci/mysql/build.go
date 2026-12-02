@@ -653,6 +653,25 @@ func (r *BuildRepository) StartPending(ctx context.Context, tc, pn, jn string, b
 	return nil
 }
 
+func (r *BuildRepository) CancelPending(ctx context.Context, buildID uint32, reason string) error {
+	res, err := r.querier.ExecContext(ctx, `
+		UPDATE builds
+		SET status = 'cancelled', error = ?
+		WHERE id = ? AND status = 'pending'
+	`, reason, buildID)
+	if err != nil {
+		return fmt.Errorf("failed to cancel pending build: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to check affected rows: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("build %d is not in pending status: %w", buildID, build.ErrNotPending)
+	}
+	return nil
+}
+
 func (r *BuildRepository) AggregateStatusByVersionIDs(ctx context.Context, versionIDs []uint32) (map[uint32]string, error) {
 	if len(versionIDs) == 0 {
 		return nil, nil
