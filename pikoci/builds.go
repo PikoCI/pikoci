@@ -562,7 +562,7 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 		return
 	}
 	for _, ob := range older {
-		if pendingOnly && ob.Status != build.Pending {
+		if pendingOnly && (ob.Status != build.Pending || ob.RetrySourceBuildID != 0) {
 			continue
 		}
 		if ob.Status == build.Pending {
@@ -815,7 +815,23 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 			return fmt.Errorf("FindOldestPending: %w", err)
 		}
 		if pending != nil {
-			return nil
+			if !j.SquashPending {
+				return nil
+			}
+			pinned, err := uow.Builds().FindGetVersions(ctx, pending.ID)
+			if err != nil {
+				return fmt.Errorf("FindGetVersions: %w", err)
+			}
+			same := true
+			for _, c := range candidates {
+				if pinned[c.stepName] != c.versionID {
+					same = false
+					break
+				}
+			}
+			if same {
+				return nil
+			}
 		}
 
 		status := build.Pending

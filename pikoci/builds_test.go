@@ -1680,3 +1680,94 @@ func TestEvaluateDownstreamJobs_Interruptible_CancelsOlderBuilds(t *testing.T) {
 	err := s.S.EvaluateDownstreamJobs(ctx, "main", "my-pipeline", "lint")
 	require.NoError(t, err)
 }
+
+func squashDownstreamPipeline() *pipeline.Pipeline {
+	return &pipeline.Pipeline{
+		Name: "my-pipeline",
+		Jobs: []job.Job{
+			{Name: "lint"},
+			{
+				Name:          "deploy",
+				SquashPending: true,
+				Plan: []job.PlanStep{
+					{
+						Type: job.StepTypeGet,
+						Get: &job.GetStep{
+							Type:    "git",
+							Name:    "repo",
+							Passed:  []string{"lint"},
+							Trigger: true,
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestEvaluateDownstreamJobs_SquashPending_ReplacesStalePending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Pipelines.EXPECT().Find(ctx, "main", "my-pipeline").Return(squashDownstreamPipeline(), nil)
+	s.Builds.EXPECT().FindReadyDownstreamVersion(
+		ctx, "main", "my-pipeline",
+		[]string{"lint"}, "deploy", "repo", 1, (*uint32)(nil),
+	).Return(uint32(43), true, nil)
+	s.Resources.EXPECT().Find(ctx, "main", "my-pipeline", "git.repo").
+		Return(&resource.Resource{Type: "git", Name: "repo"}, nil)
+	s.Builds.EXPECT().FindOldestPending(ctx, "main", "my-pipeline", "deploy").
+		Return(&build.Build{ID: 9, BuildNumber: "2", Status: build.Pending}, nil)
+	s.Builds.EXPECT().FindGetVersions(ctx, uint32(9)).Return(map[string]uint32{"repo": 42}, nil)
+	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "deploy", gomock.Any()).
+		Return(uint32(10), "3", nil)
+	s.Builds.EXPECT().InsertGetVersion(ctx, "main", "my-pipeline", "deploy", uint32(10), "repo", uint32(43)).Return(nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "my-pipeline", "deploy", uint32(10)).
+		Return([]*build.Build{
+			{ID: 8, BuildNumber: "1", Status: build.Started},
+			{ID: 9, BuildNumber: "2", Status: build.Pending},
+		}, nil)
+	s.Builds.EXPECT().CancelPending(ctx, uint32(9), "superseded by newer build").Return(nil)
+
+	err := s.S.EvaluateDownstreamJobs(ctx, "main", "my-pipeline", "lint")
+	require.NoError(t, err)
+}
+
+func TestEvaluateDownstreamJobs_SquashPending_SameVersionKeepsPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Pipelines.EXPECT().Find(ctx, "main", "my-pipeline").Return(squashDownstreamPipeline(), nil)
+	s.Builds.EXPECT().FindReadyDownstreamVersion(
+		ctx, "main", "my-pipeline",
+		[]string{"lint"}, "deploy", "repo", 1, (*uint32)(nil),
+	).Return(uint32(42), true, nil)
+	s.Resources.EXPECT().Find(ctx, "main", "my-pipeline", "git.repo").
+		Return(&resource.Resource{Type: "git", Name: "repo"}, nil)
+	s.Builds.EXPECT().FindOldestPending(ctx, "main", "my-pipeline", "deploy").
+		Return(&build.Build{ID: 9, BuildNumber: "2", Status: build.Pending}, nil)
+	s.Builds.EXPECT().FindGetVersions(ctx, uint32(9)).Return(map[string]uint32{"repo": 42}, nil)
+
+	err := s.S.EvaluateDownstreamJobs(ctx, "main", "my-pipeline", "lint")
+	require.NoError(t, err)
+}
+
+func TestCreateJobBuild_SquashPending_KeepsPendingRetry(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Jobs.EXPECT().Find(ctx, "main", "my-pipeline", "my-job").
+		Return(&job.Job{Name: "my-job", SquashPending: true}, nil)
+	s.Builds.EXPECT().Create(ctx, "main", "my-pipeline", "my-job", gomock.Any()).
+		Return(uint32(11), "6", nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "my-pipeline", "my-job", uint32(11)).
+		Return([]*build.Build{
+			{ID: 10, BuildNumber: "3.1", Status: build.Pending, RetrySourceBuildID: 3},
+		}, nil)
+
+	_, err := s.S.CreateJobBuild(ctx, "main", "my-pipeline", "my-job", build.Build{})
+	require.NoError(t, err)
+}

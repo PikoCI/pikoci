@@ -58,6 +58,20 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	}
 
 	if count >= j.ApproveCount {
+		if j.SquashPending {
+			superseded, err := q.hasNewerPendingBuild(ctx, tc, pc, jn, b.ID)
+			if err != nil {
+				return err
+			}
+			if superseded {
+				b.Status = build.Cancelled
+				b.Error = "superseded by newer build"
+				if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
+					return fmt.Errorf("failed to cancel superseded build: %w", err)
+				}
+				return nil
+			}
+		}
 		b.Status = build.Pending
 		if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
 			return fmt.Errorf("failed to transition build to pending: %w", err)
@@ -69,6 +83,21 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	}
 
 	return nil
+}
+
+// hasNewerPendingBuild reports whether the job has a pending build, other than
+// a retry, created after buildID.
+func (q *PikoCI) hasNewerPendingBuild(ctx context.Context, tc, pc, jn string, buildID uint32) (bool, error) {
+	newer, err := q.Builds.Filter(ctx, tc, pc, jn, nil, &buildID, 0, []build.Status{build.Pending})
+	if err != nil {
+		return false, fmt.Errorf("failed to find newer pending builds: %w", err)
+	}
+	for _, nb := range newer {
+		if nb.RetrySourceBuildID == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // RejectBuild records a rejection vote and immediately fails the build.
