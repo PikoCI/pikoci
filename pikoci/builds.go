@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +31,12 @@ var (
 	// ErrRetryDisabled is returned when attempting to retry a build for a job
 	// that has disable_retry = true.
 	ErrRetryDisabled = errors.New("retries are disabled for this job")
+	// ErrBuildSuperseded is returned when approving a build of a squash_pending
+	// job cancels it because a newer build already covers it.
+	ErrBuildSuperseded = errors.New("build cancelled: superseded by newer build")
 )
+
+const supersededReason = "superseded by newer build"
 
 // CreateJobBuild creates a new pending build for the specified job within a unit
 // of work. The build status is always set to pending regardless of the input.
@@ -83,8 +89,8 @@ func (q *PikoCI) CreateJobBuild(ctx context.Context, tc, pc, jn string, b build.
 		return nil, err
 	}
 
-	if jErr == nil && j.Interruptible {
-		q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID)
+	if jErr == nil {
+		q.supersedeOlderBuilds(ctx, tc, pc, jn, j, b.ID, b.Status)
 	}
 
 	if b.Status != build.WaitingForApproval {
@@ -457,7 +463,7 @@ func (q *PikoCI) CreateRetryJobBuild(ctx context.Context, tc, pc, jn, parentBuil
 	}
 
 	if j.Interruptible {
-		q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID)
+		q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, false)
 	}
 
 	return &b, nil
@@ -539,20 +545,45 @@ func (q *PikoCI) FindOldestPendingBuild(ctx context.Context, tc, pn, jn string) 
 	return q.Builds.FindOldestPending(ctx, tc, pn, jn)
 }
 
-// cancelOlderBuilds cancels all running, pending, and waiting-for-approval builds
-// for the given job that are older than newBuildID. This implements the interruptible
-// job behavior: only the newest build should run.
-func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBuildID uint32) {
+// supersedeOlderBuilds applies the job's interruptible or squash_pending flag
+// after newBuildID was created with newStatus. interruptible wins, as it covers
+// pending builds. squash_pending only applies once the new build is pending, so
+// a build still waiting for approval never cancels an approved one.
+func (q *PikoCI) supersedeOlderBuilds(ctx context.Context, tc, pc, jn string, j *job.Job, newBuildID uint32, newStatus build.Status) {
+	if j.Interruptible {
+		q.cancelOlderBuilds(ctx, tc, pc, jn, newBuildID, false)
+	} else if j.SquashPending && newStatus == build.Pending {
+		q.cancelOlderBuilds(ctx, tc, pc, jn, newBuildID, true)
+	}
+}
+
+// cancelOlderBuilds cancels the builds of the given job that are older than
+// newBuildID: running, pending, and waiting-for-approval ones (interruptible),
+// or only pending ones when pendingOnly is set (squash_pending).
+func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBuildID uint32, pendingOnly bool) {
 	older, err := q.Builds.FindActiveBuilds(ctx, tc, pc, jn, newBuildID)
 	if err != nil {
-		q.logger.Error("failed to find active builds for interruptible cancellation",
+		q.logger.Error("failed to find active builds for cancellation",
 			"pipeline", pc, "job", jn, "error", err)
 		return
 	}
 	for _, ob := range older {
+		if pendingOnly && (ob.Status != build.Pending || ob.RetrySourceBuildID != 0) {
+			continue
+		}
+		if ob.Status != build.Started {
+			started, cancelled := q.cancelQueuedBuild(ctx, pc, jn, ob, !pendingOnly)
+			if cancelled {
+				q.logSuperseded(pc, jn, ob.BuildNumber)
+			}
+			if started == nil {
+				continue
+			}
+			ob = started
+		}
 		wasRunning := ob.Status == build.Started
 		ob.Status = build.Cancelled
-		ob.Error = "superseded by newer build"
+		ob.Error = supersededReason
 		if wasRunning {
 			ob.Duration = time.Since(ob.StartedAt)
 		}
@@ -563,14 +594,53 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 		}
 		if wasRunning && q.GRPCServer != nil {
 			buildID := fmt.Sprintf("%d", ob.ID)
-			if err := q.GRPCServer.CancelBuild(buildID, "superseded by newer build"); err != nil {
-				q.logger.Debug("gRPC cancel routing failed for interruptible build",
+			if err := q.GRPCServer.CancelBuild(buildID, supersededReason); err != nil {
+				q.logger.Debug("gRPC cancel routing failed for superseded build",
 					"build_id", buildID, "error", err)
 			}
 		}
-		q.logger.Info("cancelled older build (interruptible)",
-			"pipeline", pc, "job", jn, "build_number", ob.BuildNumber)
+		q.logSuperseded(pc, jn, ob.BuildNumber)
 	}
+}
+
+// cancelQueuedBuild cancels b as superseded if it is still in the status it
+// was read with. When follow is set and the status moved on, it retries with
+// the current status while the build is still queued, and returns the build if
+// it has started so the caller can cancel it on its worker.
+func (q *PikoCI) cancelQueuedBuild(ctx context.Context, pc, jn string, b *build.Build, follow bool) (*build.Build, bool) {
+	status := b.Status
+	for range 3 {
+		err := q.Builds.SetStatusIf(ctx, b.ID, status, build.Cancelled, supersededReason)
+		if err == nil {
+			return nil, true
+		}
+		if !errors.Is(err, build.ErrStatusChanged) {
+			q.logger.Error("failed to cancel older build",
+				"pipeline", pc, "job", jn, "build_number", b.BuildNumber, "error", err)
+			return nil, false
+		}
+		if !follow {
+			return nil, false
+		}
+		cur, err := q.Builds.FindByID(ctx, b.ID)
+		if err != nil {
+			return nil, false
+		}
+		switch cur.Status {
+		case build.Started:
+			return cur, false
+		case build.Pending, build.WaitingForApproval:
+			status = cur.Status
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func (q *PikoCI) logSuperseded(pc, jn, buildNumber string) {
+	q.logger.Info("cancelled superseded build",
+		"pipeline", pc, "job", jn, "build_number", buildNumber)
 }
 
 // notifyNextPendingBuild finds the oldest pending build for the job and sends a
@@ -772,13 +842,47 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 	var triggered bool
 	var createdBuildID uint32
 	var createdBuildNumber string
+	var createdStatus build.Status
 	err := q.StartUoW(ctx, func(uow unitwork.UnitOfWork) error {
-		pending, err := uow.Builds().FindOldestPending(ctx, tc, pn, j.Name)
-		if err != nil {
-			return fmt.Errorf("FindOldestPending: %w", err)
-		}
-		if pending != nil {
-			return nil
+		if j.SquashPending {
+			// Only create a build that brings a newer version than every
+			// queued or running one, so squashing never drops a newer version
+			// for an older one.
+			active, err := uow.Builds().FindActiveBuilds(ctx, tc, pn, j.Name, math.MaxUint32)
+			if err != nil {
+				return fmt.Errorf("FindActiveBuilds: %w", err)
+			}
+			for _, ab := range active {
+				if ab.RetrySourceBuildID != 0 {
+					continue
+				}
+				pinned, err := uow.Builds().FindGetVersions(ctx, ab.ID)
+				if err != nil {
+					return fmt.Errorf("FindGetVersions: %w", err)
+				}
+				compared, newer := false, false
+				for _, c := range candidates {
+					pv, ok := pinned[c.stepName]
+					if !ok {
+						continue
+					}
+					compared = true
+					if c.versionID > pv {
+						newer = true
+					}
+				}
+				if compared && !newer {
+					return nil
+				}
+			}
+		} else {
+			pending, err := uow.Builds().FindOldestPending(ctx, tc, pn, j.Name)
+			if err != nil {
+				return fmt.Errorf("FindOldestPending: %w", err)
+			}
+			if pending != nil {
+				return nil
+			}
 		}
 
 		status := build.Pending
@@ -817,13 +921,14 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 		triggered = true
 		createdBuildID = id
 		createdBuildNumber = buildNumber
+		createdStatus = status
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if triggered && j.Interruptible {
-		q.cancelOlderBuilds(ctx, tc, pn, j.Name, createdBuildID)
+	if triggered {
+		q.supersedeOlderBuilds(ctx, tc, pn, j.Name, j, createdBuildID, createdStatus)
 	}
 	if triggered && j.ApproveLabel == "" {
 		q.Notifier.Notify()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/pikoci/pikoci/pikoci"
 	"github.com/pikoci/pikoci/pikoci/build"
 	"github.com/pikoci/pikoci/pikoci/job"
 	"github.com/pikoci/pikoci/pikoci/notification"
@@ -32,9 +33,148 @@ func TestApproveBuild_HappyPath(t *testing.T) {
 	}, nil)
 	s.Builds.EXPECT().CreateApproval(ctx, uint32(1), "alice", "approved", "LGTM").Return(nil)
 	s.Builds.EXPECT().CountApprovals(ctx, uint32(1)).Return(1, nil)
-	s.Builds.EXPECT().Update(ctx, "main", "pp", "jn", "1", gomock.Any()).Return(nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(1), build.WaitingForApproval, build.Pending, "").Return(nil)
 
 	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "1", "alice", "LGTM")
+	require.NoError(t, err)
+}
+
+func TestApproveBuild_CancelledMeanwhile(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Builds.EXPECT().Find(ctx, "main", "pp", "jn", "1").Return(&build.Build{
+		ID: 1, BuildNumber: "1", Status: build.WaitingForApproval,
+	}, nil)
+	s.Jobs.EXPECT().Find(ctx, "main", "pp", "jn").Return(&job.Job{
+		Name: "jn", ApproveLabel: "deploy", ApproveCount: 1,
+	}, nil)
+	s.Builds.EXPECT().CreateApproval(ctx, uint32(1), "alice", "approved", "LGTM").Return(nil)
+	s.Builds.EXPECT().CountApprovals(ctx, uint32(1)).Return(1, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(1), build.WaitingForApproval, build.Pending, "").
+		Return(fmt.Errorf("build 1: %w", build.ErrStatusChanged))
+	s.Builds.EXPECT().FindByID(ctx, uint32(1)).Return(&build.Build{ID: 1, Status: build.Cancelled}, nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "1", "alice", "LGTM")
+	require.ErrorContains(t, err, "no longer waiting for approval")
+}
+
+func TestApproveBuild_ConcurrentFinalVotes(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Builds.EXPECT().Find(ctx, "main", "pp", "jn", "1").Return(&build.Build{
+		ID: 1, BuildNumber: "1", Status: build.WaitingForApproval,
+	}, nil)
+	s.Jobs.EXPECT().Find(ctx, "main", "pp", "jn").Return(&job.Job{
+		Name: "jn", ApproveLabel: "deploy", ApproveCount: 1,
+	}, nil)
+	s.Builds.EXPECT().CreateApproval(ctx, uint32(1), "alice", "approved", "LGTM").Return(nil)
+	s.Builds.EXPECT().CountApprovals(ctx, uint32(1)).Return(2, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(1), build.WaitingForApproval, build.Pending, "").
+		Return(fmt.Errorf("build 1: %w", build.ErrStatusChanged))
+	s.Builds.EXPECT().FindByID(ctx, uint32(1)).Return(&build.Build{ID: 1, Status: build.Pending}, nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "1", "alice", "LGTM")
+	require.NoError(t, err)
+}
+
+func TestApproveBuild_SquashPending_RejectedMeanwhile(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	expectSquashApproval(s, ctx, 3, "3")
+	s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+		Return([]*build.Build{{ID: 5, BuildNumber: "5", Status: build.Pending}}, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(3), build.WaitingForApproval, build.Cancelled, "superseded by newer build").
+		Return(fmt.Errorf("build 3: %w", build.ErrStatusChanged))
+	s.Builds.EXPECT().FindByID(ctx, uint32(3)).Return(&build.Build{ID: 3, Status: build.Failed}, nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "3", "alice", "LGTM")
+	require.ErrorContains(t, err, "no longer waiting for approval")
+}
+
+var squashStatuses = []build.Status{build.Pending, build.Started, build.Succeeded, build.Warning}
+
+func expectSquashApproval(s MockService, ctx context.Context, id uint32, bn string) {
+	s.Builds.EXPECT().Find(ctx, "main", "pp", "jn", bn).Return(&build.Build{
+		ID: id, BuildNumber: bn, Status: build.WaitingForApproval,
+	}, nil)
+	s.Jobs.EXPECT().Find(ctx, "main", "pp", "jn").Return(&job.Job{
+		Name: "jn", ApproveLabel: "deploy", ApproveCount: 1, SquashPending: true,
+	}, nil)
+	s.Builds.EXPECT().CreateApproval(ctx, id, "alice", "approved", "LGTM").Return(nil)
+	s.Builds.EXPECT().CountApprovals(ctx, id).Return(1, nil)
+}
+
+func TestApproveBuild_SquashPending_CancelsOlderPending(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	expectSquashApproval(s, ctx, 5, "5")
+	s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+		Return([]*build.Build{{ID: 6, BuildNumber: "6.1", Status: build.Pending, RetrySourceBuildID: 6}}, nil).Times(2)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(5), build.WaitingForApproval, build.Pending, "").Return(nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "pp", "jn", uint32(5)).Return([]*build.Build{
+		{ID: 3, BuildNumber: "3", Status: build.WaitingForApproval},
+		{ID: 4, BuildNumber: "4", Status: build.Pending},
+	}, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(4), build.Pending, build.Cancelled, "superseded by newer build").Return(nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "5", "alice", "LGTM")
+	require.NoError(t, err)
+}
+
+func TestApproveBuild_SquashPending_NewerBuildCancelsApproved(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	expectSquashApproval(s, ctx, 3, "3")
+	s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+		Return([]*build.Build{{ID: 5, BuildNumber: "5", Status: build.Started}}, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(3), build.WaitingForApproval, build.Cancelled, "superseded by newer build").Return(nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "3", "alice", "LGTM")
+	require.ErrorIs(t, err, pikoci.ErrBuildSuperseded)
+}
+
+func TestApproveBuild_SquashPending_NewerBuildAfterTransitionCancelsApproved(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	expectSquashApproval(s, ctx, 3, "3")
+	gomock.InOrder(
+		s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+			Return(nil, nil),
+		s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+			Return([]*build.Build{{ID: 5, BuildNumber: "5", Status: build.Pending}}, nil),
+	)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(3), build.WaitingForApproval, build.Pending, "").Return(nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "pp", "jn", uint32(3)).Return(nil, nil)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(3), build.Pending, build.Cancelled, "superseded by newer build").Return(nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "3", "alice", "LGTM")
+	require.ErrorIs(t, err, pikoci.ErrBuildSuperseded)
+}
+
+func TestApproveBuild_SquashPending_FilterErrorStillApproves(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	expectSquashApproval(s, ctx, 3, "3")
+	s.Builds.EXPECT().Filter(ctx, "main", "pp", "jn", (*uint32)(nil), gomock.Any(), uint32(0), squashStatuses).
+		Return(nil, fmt.Errorf("db down")).Times(2)
+	s.Builds.EXPECT().SetStatusIf(ctx, uint32(3), build.WaitingForApproval, build.Pending, "").Return(nil)
+	s.Builds.EXPECT().FindActiveBuilds(ctx, "main", "pp", "jn", uint32(3)).Return(nil, nil)
+
+	err := s.S.ApproveBuild(ctx, "main", "pp", "jn", "3", "alice", "LGTM")
 	require.NoError(t, err)
 }
 

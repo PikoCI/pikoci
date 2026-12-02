@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -58,14 +59,77 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	}
 
 	if count >= j.ApproveCount {
-		b.Status = build.Pending
-		if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
+		squash := j.SquashPending && !j.Interruptible
+		if squash && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
+			return q.cancelSupersededBuild(ctx, pc, jn, b, build.WaitingForApproval)
+		}
+		if err := q.Builds.SetStatusIf(ctx, b.ID, build.WaitingForApproval, build.Pending, ""); err != nil {
+			if errors.Is(err, build.ErrStatusChanged) {
+				return q.approvalRaced(ctx, b.ID, buildNumber)
+			}
 			return fmt.Errorf("failed to transition build to pending: %w", err)
+		}
+		if squash {
+			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
+			if q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
+				return q.cancelSupersededBuild(ctx, pc, jn, b, build.Pending)
+			}
 		}
 		q.Notifier.Notify()
 	}
 
 	return nil
+}
+
+// supersededByNewerBuild reports whether the job has a build, other than a
+// retry, created after buildID that is pending, running or done without
+// failing, so running buildID would only redo older work. Errors are logged
+// and count as not superseded, so an approval never gets stuck.
+func (q *PikoCI) supersededByNewerBuild(ctx context.Context, tc, pc, jn string, buildID uint32) bool {
+	newer, err := q.Builds.Filter(ctx, tc, pc, jn, nil, &buildID, 0,
+		[]build.Status{build.Pending, build.Started, build.Succeeded, build.Warning})
+	if err != nil {
+		q.logger.Error("failed to find newer builds for squash_pending",
+			"pipeline", pc, "job", jn, "build_id", buildID, "error", err)
+		return false
+	}
+	for _, nb := range newer {
+		if nb.RetrySourceBuildID == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// cancelSupersededBuild cancels b if it is still in the from status and
+// returns ErrBuildSuperseded so the approver knows it will not run.
+func (q *PikoCI) cancelSupersededBuild(ctx context.Context, pc, jn string, b *build.Build, from build.Status) error {
+	err := q.Builds.SetStatusIf(ctx, b.ID, from, build.Cancelled, supersededReason)
+	if errors.Is(err, build.ErrStatusChanged) {
+		if from == build.WaitingForApproval {
+			return q.approvalRaced(ctx, b.ID, b.BuildNumber)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to cancel superseded build: %w", err)
+	}
+	q.logSuperseded(pc, jn, b.BuildNumber)
+	return ErrBuildSuperseded
+}
+
+// approvalRaced resolves an approval whose build left waiting_for_approval
+// meanwhile: fine if another approval moved it forward, an error otherwise.
+func (q *PikoCI) approvalRaced(ctx context.Context, buildID uint32, buildNumber string) error {
+	cur, err := q.Builds.FindByID(ctx, buildID)
+	if err != nil {
+		return fmt.Errorf("build %s is no longer waiting for approval", buildNumber)
+	}
+	switch cur.Status {
+	case build.Pending, build.Started, build.Succeeded, build.Warning:
+		return nil
+	}
+	return fmt.Errorf("build %s is no longer waiting for approval (status: %s)", buildNumber, cur.Status)
 }
 
 // RejectBuild records a rejection vote and immediately fails the build.

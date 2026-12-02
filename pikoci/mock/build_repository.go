@@ -402,6 +402,20 @@ func (mr *BuildRepositoryMockRecorder) LatestBuildStatusByPipeline(ctx, tc, pn a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestBuildStatusByPipeline", reflect.TypeOf((*BuildRepository)(nil).LatestBuildStatusByPipeline), ctx, tc, pn)
 }
 
+// SetStatusIf mocks base method.
+func (m *BuildRepository) SetStatusIf(ctx context.Context, buildID uint32, from, to build.Status, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetStatusIf", ctx, buildID, from, to, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetStatusIf indicates an expected call of SetStatusIf.
+func (mr *BuildRepositoryMockRecorder) SetStatusIf(ctx, buildID, from, to, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStatusIf", reflect.TypeOf((*BuildRepository)(nil).SetStatusIf), ctx, buildID, from, to, reason)
+}
+
 // StartPending mocks base method.
 func (m *BuildRepository) StartPending(ctx context.Context, tc, pn, jn string, buildID uint32) error {
 	m.ctrl.T.Helper()
