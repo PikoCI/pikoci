@@ -566,13 +566,13 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 			continue
 		}
 		if ob.Status == build.Pending {
-			err := q.Builds.CancelPending(ctx, ob.ID, "superseded by newer build")
+			err := q.Builds.CancelIfStatus(ctx, ob.ID, build.Pending, "superseded by newer build")
 			if err == nil {
 				q.logger.Info("cancelled older build",
 					"pipeline", pc, "job", jn, "build_number", ob.BuildNumber, "pending_only", pendingOnly)
 				continue
 			}
-			if !errors.Is(err, build.ErrNotPending) {
+			if !errors.Is(err, build.ErrStatusChanged) {
 				q.logger.Error("failed to cancel older build",
 					"pipeline", pc, "job", jn, "build_number", ob.BuildNumber, "error", err)
 				continue
@@ -822,14 +822,16 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 			if err != nil {
 				return fmt.Errorf("FindGetVersions: %w", err)
 			}
-			same := true
+			newer := false
 			for _, c := range candidates {
-				if pinned[c.stepName] != c.versionID {
-					same = false
-					break
+				if c.versionID < pinned[c.stepName] {
+					return nil
+				}
+				if c.versionID > pinned[c.stepName] {
+					newer = true
 				}
 			}
-			if same {
+			if !newer {
 				return nil
 			}
 		}

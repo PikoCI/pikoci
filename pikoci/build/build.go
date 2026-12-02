@@ -12,6 +12,10 @@ import (
 // status but the build has a different status.
 var ErrNotPending = errors.New("build is not in pending status")
 
+// ErrStatusChanged is returned when a conditional update finds the build no
+// longer in the expected status.
+var ErrStatusChanged = errors.New("build status changed")
+
 //go:generate go tool enumer -type=Status -transform=snake -output=status_string.go -json
 
 // Status represents the current state of a build execution.

@@ -58,19 +58,9 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	}
 
 	if count >= j.ApproveCount {
-		if j.SquashPending {
-			superseded, err := q.hasNewerPendingBuild(ctx, tc, pc, jn, b.ID)
-			if err != nil {
-				return err
-			}
-			if superseded {
-				b.Status = build.Cancelled
-				b.Error = "superseded by newer build"
-				if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
-					return fmt.Errorf("failed to cancel superseded build: %w", err)
-				}
-				return nil
-			}
+		if j.SquashPending && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
+			q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.WaitingForApproval)
+			return nil
 		}
 		b.Status = build.Pending
 		if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
@@ -78,6 +68,10 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 		}
 		if j.SquashPending {
 			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
+			if q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
+				q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.Pending)
+				return nil
+			}
 		}
 		q.Notifier.Notify()
 	}
@@ -85,19 +79,36 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 	return nil
 }
 
-// hasNewerPendingBuild reports whether the job has a pending build, other than
-// a retry, created after buildID.
-func (q *PikoCI) hasNewerPendingBuild(ctx context.Context, tc, pc, jn string, buildID uint32) (bool, error) {
-	newer, err := q.Builds.Filter(ctx, tc, pc, jn, nil, &buildID, 0, []build.Status{build.Pending})
+// supersededByNewerBuild reports whether the job has a build, other than a
+// retry, created after buildID that is pending, running or done without
+// failing, so running buildID would only redo older work. Errors are logged
+// and count as not superseded, so an approval never gets stuck.
+func (q *PikoCI) supersededByNewerBuild(ctx context.Context, tc, pc, jn string, buildID uint32) bool {
+	newer, err := q.Builds.Filter(ctx, tc, pc, jn, nil, &buildID, 0,
+		[]build.Status{build.Pending, build.Started, build.Succeeded, build.Warning})
 	if err != nil {
-		return false, fmt.Errorf("failed to find newer pending builds: %w", err)
+		q.logger.Error("failed to find newer builds for squash_pending",
+			"pipeline", pc, "job", jn, "build_id", buildID, "error", err)
+		return false
 	}
 	for _, nb := range newer {
 		if nb.RetrySourceBuildID == 0 {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+// cancelSupersededBuild cancels b if it is still in the from status and
+// records it in the audit log.
+func (q *PikoCI) cancelSupersededBuild(ctx context.Context, tc, pc, jn string, b *build.Build, from build.Status) {
+	if err := q.Builds.CancelIfStatus(ctx, b.ID, from, "superseded by newer build"); err != nil {
+		q.logger.Info("did not cancel superseded build",
+			"pipeline", pc, "job", jn, "build_number", b.BuildNumber, "error", err)
+		return
+	}
+	q.audit(ctx, tc, auditlog.JobCancelled, "job", pc+"/"+jn,
+		map[string]interface{}{"pipeline": pc, "build_number": b.BuildNumber, "reason": "superseded by newer build"})
 }
 
 // RejectBuild records a rejection vote and immediately fails the build.
