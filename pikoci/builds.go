@@ -38,7 +38,6 @@ var (
 
 const supersededReason = "superseded by newer build"
 
-
 // CreateJobBuild creates a new pending build for the specified job within a unit
 // of work. The build status is always set to pending regardless of the input.
 func (q *PikoCI) CreateJobBuild(ctx context.Context, tc, pc, jn string, b build.Build) (*build.Build, error) {
@@ -573,24 +572,14 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 			continue
 		}
 		if ob.Status != build.Started {
-			err := q.Builds.SetStatusIf(ctx, ob.ID, ob.Status, build.Cancelled, supersededReason)
-			if err == nil {
-				q.recordSuperseded(ctx, tc, pc, jn, ob.BuildNumber)
+			started, cancelled := q.cancelQueuedBuild(ctx, pc, jn, ob, !pendingOnly)
+			if cancelled {
+				q.logSuperseded(pc, jn, ob.BuildNumber)
+			}
+			if started == nil {
 				continue
 			}
-			if !errors.Is(err, build.ErrStatusChanged) {
-				q.logger.Error("failed to cancel older build",
-					"pipeline", pc, "job", jn, "build_number", ob.BuildNumber, "error", err)
-				continue
-			}
-			if pendingOnly {
-				continue
-			}
-			cur, ferr := q.Builds.FindByID(ctx, ob.ID)
-			if ferr != nil || cur.Status != build.Started {
-				continue
-			}
-			ob = cur
+			ob = started
 		}
 		wasRunning := ob.Status == build.Started
 		ob.Status = build.Cancelled
@@ -610,16 +599,48 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 					"build_id", buildID, "error", err)
 			}
 		}
-		q.recordSuperseded(ctx, tc, pc, jn, ob.BuildNumber)
+		q.logSuperseded(pc, jn, ob.BuildNumber)
 	}
 }
 
-// recordSuperseded logs and audits a build cancelled as superseded.
-func (q *PikoCI) recordSuperseded(ctx context.Context, tc, pc, jn, buildNumber string) {
+// cancelQueuedBuild cancels b as superseded if it is still in the status it
+// was read with. When follow is set and the status moved on, it retries with
+// the current status while the build is still queued, and returns the build if
+// it has started so the caller can cancel it on its worker.
+func (q *PikoCI) cancelQueuedBuild(ctx context.Context, pc, jn string, b *build.Build, follow bool) (*build.Build, bool) {
+	status := b.Status
+	for range 3 {
+		err := q.Builds.SetStatusIf(ctx, b.ID, status, build.Cancelled, supersededReason)
+		if err == nil {
+			return nil, true
+		}
+		if !errors.Is(err, build.ErrStatusChanged) {
+			q.logger.Error("failed to cancel older build",
+				"pipeline", pc, "job", jn, "build_number", b.BuildNumber, "error", err)
+			return nil, false
+		}
+		if !follow {
+			return nil, false
+		}
+		cur, err := q.Builds.FindByID(ctx, b.ID)
+		if err != nil {
+			return nil, false
+		}
+		switch cur.Status {
+		case build.Started:
+			return cur, false
+		case build.Pending, build.WaitingForApproval:
+			status = cur.Status
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func (q *PikoCI) logSuperseded(pc, jn, buildNumber string) {
 	q.logger.Info("cancelled superseded build",
 		"pipeline", pc, "job", jn, "build_number", buildNumber)
-	q.audit(ctx, tc, auditlog.JobCancelled, "job", pc+"/"+jn,
-		map[string]interface{}{"pipeline": pc, "build_number": buildNumber, "reason": supersededReason})
 }
 
 // notifyNextPendingBuild finds the oldest pending build for the job and sends a
@@ -838,17 +859,21 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 				if err != nil {
 					return fmt.Errorf("FindGetVersions: %w", err)
 				}
-				newer := false
+				compared, newer := false, false
 				for _, c := range candidates {
 					pv, ok := pinned[c.stepName]
-					if !ok || c.versionID < pv {
+					if !ok {
+						continue
+					}
+					compared = true
+					if c.versionID < pv {
 						return nil
 					}
 					if c.versionID > pv {
 						newer = true
 					}
 				}
-				if !newer {
+				if compared && !newer {
 					return nil
 				}
 			}

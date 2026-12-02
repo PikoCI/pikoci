@@ -44,9 +44,9 @@ type HookStep struct {
 // Values are injected as $INPUT_<name> environment variables into all steps.
 type Input struct {
 	Name        string   `json:"name"`
-	Type        string   `json:"type"`              // "string", "number", "bool"
+	Type        string   `json:"type"` // "string", "number", "bool"
 	Description string   `json:"description,omitempty"`
-	Default     *string  `json:"default,omitempty"`  // nil = required
+	Default     *string  `json:"default,omitempty"` // nil = required
 	Options     []string `json:"options,omitempty"`
 	Multiple    bool     `json:"multiple,omitempty"`
 }
@@ -55,19 +55,19 @@ type Input struct {
 // ordered steps and optional lifecycle hooks that run on success, failure,
 // cancellation, or unconditionally (ensure).
 type Job struct {
-	ID           uint32     `json:"id"`
-	Order        int        `json:"order"`
-	Name         string     `json:"name" hcl:"name,label"`
-	Concurrency  int        `json:"concurrency,omitempty"`
-	SerialGroups []string      `json:"serial_groups,omitempty"`
-	Tags         []string      `json:"tags,omitempty"`
-	Paused       bool          `json:"paused"`
-	DisableRetry bool          `json:"disable_retry,omitempty"`
-	AllowFailure    bool          `json:"allow_failure,omitempty"`
-	Interruptible   bool          `json:"interruptible,omitempty"`
-	SquashPending   bool          `json:"squash_pending,omitempty"`
-	Timeout      time.Duration `json:"timeout,omitempty"`
-	Plan         []PlanStep    `json:"plan"`
+	ID            uint32        `json:"id"`
+	Order         int           `json:"order"`
+	Name          string        `json:"name" hcl:"name,label"`
+	Concurrency   int           `json:"concurrency,omitempty"`
+	SerialGroups  []string      `json:"serial_groups,omitempty"`
+	Tags          []string      `json:"tags,omitempty"`
+	Paused        bool          `json:"paused"`
+	DisableRetry  bool          `json:"disable_retry,omitempty"`
+	AllowFailure  bool          `json:"allow_failure,omitempty"`
+	Interruptible bool          `json:"interruptible,omitempty"`
+	SquashPending bool          `json:"squash_pending,omitempty"`
+	Timeout       time.Duration `json:"timeout,omitempty"`
+	Plan          []PlanStep    `json:"plan"`
 
 	ForEachGroup string `json:"for_each_group,omitempty"`
 	ForEachKey   string `json:"for_each_key,omitempty"`
@@ -175,20 +175,20 @@ func (j *Job) PlanGetSteps() []PlanStep {
 // Put, or Service is set, determined by the Type field. Each step may also
 // define its own lifecycle hooks and retry/timeout configuration.
 type PlanStep struct {
-	Type      StepType      `json:"type"`
-	Timeout   time.Duration `json:"timeout,omitempty"`
-	Attempts  int           `json:"attempts,omitempty"`
-	Get       *GetStep      `json:"get,omitempty"`
-	Task      *TaskStep     `json:"task,omitempty"`
-	Put       *PutStep      `json:"put,omitempty"`
+	Type       StepType        `json:"type"`
+	Timeout    time.Duration   `json:"timeout,omitempty"`
+	Attempts   int             `json:"attempts,omitempty"`
+	Get        *GetStep        `json:"get,omitempty"`
+	Task       *TaskStep       `json:"task,omitempty"`
+	Put        *PutStep        `json:"put,omitempty"`
 	Notify     *NotifyStep     `json:"notify,omitempty"`
-	Service    *ServiceStep   `json:"service,omitempty"`
+	Service    *ServiceStep    `json:"service,omitempty"`
 	InParallel *InParallelStep `json:"in_parallel,omitempty"`
 	If         *IfStep         `json:"if,omitempty"`
-	OnSuccess []HookStep    `json:"on_success,omitempty"`
-	OnFailure []HookStep    `json:"on_failure,omitempty"`
-	OnCancel  []HookStep    `json:"on_cancel,omitempty"`
-	Ensure    []HookStep    `json:"ensure,omitempty"`
+	OnSuccess  []HookStep      `json:"on_success,omitempty"`
+	OnFailure  []HookStep      `json:"on_failure,omitempty"`
+	OnCancel   []HookStep      `json:"on_cancel,omitempty"`
+	Ensure     []HookStep      `json:"ensure,omitempty"`
 }
 
 // GetStep defines a step that fetches a specific resource version. The Type and
@@ -270,7 +270,7 @@ type IfStep struct {
 
 // IfBranch represents a single branch in a conditional step.
 type IfBranch struct {
-	Type      string     `json:"type"`               // "if", "else_if", "else"
+	Type      string     `json:"type"` // "if", "else_if", "else"
 	Label     string     `json:"label,omitempty"`
 	Condition string     `json:"condition,omitempty"` // empty for "else"
 	Steps     []PlanStep `json:"steps"`

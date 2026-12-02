@@ -60,18 +60,18 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 
 	if count >= j.ApproveCount {
 		if j.SquashPending && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
-			return q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.WaitingForApproval)
+			return q.cancelSupersededBuild(ctx, pc, jn, b, build.WaitingForApproval)
 		}
 		if err := q.Builds.SetStatusIf(ctx, b.ID, build.WaitingForApproval, build.Pending, ""); err != nil {
 			if errors.Is(err, build.ErrStatusChanged) {
-				return fmt.Errorf("build %s is no longer waiting for approval", buildNumber)
+				return q.approvalRaced(ctx, b.ID, buildNumber)
 			}
 			return fmt.Errorf("failed to transition build to pending: %w", err)
 		}
 		if j.SquashPending {
 			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
 			if q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
-				return q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.Pending)
+				return q.cancelSupersededBuild(ctx, pc, jn, b, build.Pending)
 			}
 		}
 		q.Notifier.Notify()
@@ -102,16 +102,33 @@ func (q *PikoCI) supersededByNewerBuild(ctx context.Context, tc, pc, jn string, 
 
 // cancelSupersededBuild cancels b if it is still in the from status and
 // returns ErrBuildSuperseded so the approver knows it will not run.
-func (q *PikoCI) cancelSupersededBuild(ctx context.Context, tc, pc, jn string, b *build.Build, from build.Status) error {
+func (q *PikoCI) cancelSupersededBuild(ctx context.Context, pc, jn string, b *build.Build, from build.Status) error {
 	err := q.Builds.SetStatusIf(ctx, b.ID, from, build.Cancelled, supersededReason)
 	if errors.Is(err, build.ErrStatusChanged) {
+		if from == build.WaitingForApproval {
+			return q.approvalRaced(ctx, b.ID, b.BuildNumber)
+		}
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("failed to cancel superseded build: %w", err)
 	}
-	q.recordSuperseded(ctx, tc, pc, jn, b.BuildNumber)
+	q.logSuperseded(pc, jn, b.BuildNumber)
 	return ErrBuildSuperseded
+}
+
+// approvalRaced resolves an approval whose build left waiting_for_approval
+// meanwhile: fine if another approval moved it forward, an error otherwise.
+func (q *PikoCI) approvalRaced(ctx context.Context, buildID uint32, buildNumber string) error {
+	cur, err := q.Builds.FindByID(ctx, buildID)
+	if err != nil {
+		return fmt.Errorf("build %s is no longer waiting for approval", buildNumber)
+	}
+	switch cur.Status {
+	case build.Pending, build.Started, build.Succeeded, build.Warning:
+		return nil
+	}
+	return fmt.Errorf("build %s is no longer waiting for approval (status: %s)", buildNumber, cur.Status)
 }
 
 // RejectBuild records a rejection vote and immediately fails the build.
