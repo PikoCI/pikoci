@@ -41,9 +41,9 @@ type Repository interface {
 	FindOldestPending(ctx context.Context, tc, pn, jn string) (*Build, error)
 	// StartPending transitions a pending build to started status.
 	StartPending(ctx context.Context, tc, pn, jn string, buildID uint32) error
-	// CancelIfStatus transitions a build that is still in the from status to
-	// cancelled with the given reason. It returns ErrStatusChanged otherwise.
-	CancelIfStatus(ctx context.Context, buildID uint32, from Status, reason string) error
+	// SetStatusIf moves a build that is still in the from status to the to
+	// status, setting its error to reason. It returns ErrStatusChanged otherwise.
+	SetStatusIf(ctx context.Context, buildID uint32, from, to Status, reason string) error
 	// CountRunningInSerialGroups returns the number of running builds for jobs (excluding excludeJobName)
 	// that share any of the given serial groups within the same pipeline.
 	CountRunningInSerialGroups(ctx context.Context, tc, pn string, serialGroups []string, excludeJobName string) (int, error)

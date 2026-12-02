@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -59,18 +60,18 @@ func (q *PikoCI) ApproveBuild(ctx context.Context, tc, pc, jn, buildNumber, user
 
 	if count >= j.ApproveCount {
 		if j.SquashPending && q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
-			q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.WaitingForApproval)
-			return nil
+			return q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.WaitingForApproval)
 		}
-		b.Status = build.Pending
-		if err := q.Builds.Update(ctx, tc, pc, jn, buildNumber, *b); err != nil {
+		if err := q.Builds.SetStatusIf(ctx, b.ID, build.WaitingForApproval, build.Pending, ""); err != nil {
+			if errors.Is(err, build.ErrStatusChanged) {
+				return fmt.Errorf("build %s is no longer waiting for approval", buildNumber)
+			}
 			return fmt.Errorf("failed to transition build to pending: %w", err)
 		}
 		if j.SquashPending {
 			q.cancelOlderBuilds(ctx, tc, pc, jn, b.ID, true)
 			if q.supersededByNewerBuild(ctx, tc, pc, jn, b.ID) {
-				q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.Pending)
-				return nil
+				return q.cancelSupersededBuild(ctx, tc, pc, jn, b, build.Pending)
 			}
 		}
 		q.Notifier.Notify()
@@ -100,15 +101,17 @@ func (q *PikoCI) supersededByNewerBuild(ctx context.Context, tc, pc, jn string, 
 }
 
 // cancelSupersededBuild cancels b if it is still in the from status and
-// records it in the audit log.
-func (q *PikoCI) cancelSupersededBuild(ctx context.Context, tc, pc, jn string, b *build.Build, from build.Status) {
-	if err := q.Builds.CancelIfStatus(ctx, b.ID, from, "superseded by newer build"); err != nil {
-		q.logger.Info("did not cancel superseded build",
-			"pipeline", pc, "job", jn, "build_number", b.BuildNumber, "error", err)
-		return
+// returns ErrBuildSuperseded so the approver knows it will not run.
+func (q *PikoCI) cancelSupersededBuild(ctx context.Context, tc, pc, jn string, b *build.Build, from build.Status) error {
+	err := q.Builds.SetStatusIf(ctx, b.ID, from, build.Cancelled, supersededReason)
+	if errors.Is(err, build.ErrStatusChanged) {
+		return nil
 	}
-	q.audit(ctx, tc, auditlog.JobCancelled, "job", pc+"/"+jn,
-		map[string]interface{}{"pipeline": pc, "build_number": b.BuildNumber, "reason": "superseded by newer build"})
+	if err != nil {
+		return fmt.Errorf("failed to cancel superseded build: %w", err)
+	}
+	q.recordSuperseded(ctx, tc, pc, jn, b.BuildNumber)
+	return ErrBuildSuperseded
 }
 
 // RejectBuild records a rejection vote and immediately fails the build.

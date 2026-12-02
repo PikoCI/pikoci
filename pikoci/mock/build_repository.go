@@ -57,20 +57,6 @@ func (mr *BuildRepositoryMockRecorder) AggregateStatusByVersionIDs(ctx, versionI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AggregateStatusByVersionIDs", reflect.TypeOf((*BuildRepository)(nil).AggregateStatusByVersionIDs), ctx, versionIDs)
 }
 
-// CancelIfStatus mocks base method.
-func (m *BuildRepository) CancelIfStatus(ctx context.Context, buildID uint32, from build.Status, reason string) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CancelIfStatus", ctx, buildID, from, reason)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// CancelIfStatus indicates an expected call of CancelIfStatus.
-func (mr *BuildRepositoryMockRecorder) CancelIfStatus(ctx, buildID, from, reason any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelIfStatus", reflect.TypeOf((*BuildRepository)(nil).CancelIfStatus), ctx, buildID, from, reason)
-}
-
 // CountApprovals mocks base method.
 func (m *BuildRepository) CountApprovals(ctx context.Context, buildID uint32) (int, error) {
 	m.ctrl.T.Helper()
@@ -414,6 +400,20 @@ func (m *BuildRepository) LatestBuildStatusByPipeline(ctx context.Context, tc, p
 func (mr *BuildRepositoryMockRecorder) LatestBuildStatusByPipeline(ctx, tc, pn any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestBuildStatusByPipeline", reflect.TypeOf((*BuildRepository)(nil).LatestBuildStatusByPipeline), ctx, tc, pn)
+}
+
+// SetStatusIf mocks base method.
+func (m *BuildRepository) SetStatusIf(ctx context.Context, buildID uint32, from, to build.Status, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetStatusIf", ctx, buildID, from, to, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetStatusIf indicates an expected call of SetStatusIf.
+func (mr *BuildRepositoryMockRecorder) SetStatusIf(ctx, buildID, from, to, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStatusIf", reflect.TypeOf((*BuildRepository)(nil).SetStatusIf), ctx, buildID, from, to, reason)
 }
 
 // StartPending mocks base method.

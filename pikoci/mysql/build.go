@@ -653,14 +653,14 @@ func (r *BuildRepository) StartPending(ctx context.Context, tc, pn, jn string, b
 	return nil
 }
 
-func (r *BuildRepository) CancelIfStatus(ctx context.Context, buildID uint32, from build.Status, reason string) error {
+func (r *BuildRepository) SetStatusIf(ctx context.Context, buildID uint32, from, to build.Status, reason string) error {
 	res, err := r.querier.ExecContext(ctx, `
 		UPDATE builds
-		SET status = 'cancelled', error = ?
+		SET status = ?, error = ?
 		WHERE id = ? AND status = ?
-	`, reason, buildID, from.String())
+	`, to.String(), reason, buildID, from.String())
 	if err != nil {
-		return fmt.Errorf("failed to cancel build: %w", err)
+		return fmt.Errorf("failed to update build status: %w", err)
 	}
 	rows, err := res.RowsAffected()
 	if err != nil {

@@ -235,14 +235,14 @@ func TestDBBackends(t *testing.T) {
 				assert.Len(t, builds, 1)
 				assert.Equal(t, build.Started, builds[0].Status)
 
-				err = br.CancelIfStatus(ctx, bID, build.Pending, "superseded by newer build")
+				err = br.SetStatusIf(ctx, bID, build.Pending, build.Cancelled, "superseded by newer build")
 				assert.ErrorIs(t, err, build.ErrStatusChanged)
 
 				pID, _, err := br.Create(ctx, "main", "test-pipeline", "test-job", build.Build{
 					Status: build.Pending,
 				})
 				require.NoError(t, err)
-				require.NoError(t, br.CancelIfStatus(ctx, pID, build.Pending, "superseded by newer build"))
+				require.NoError(t, br.SetStatusIf(ctx, pID, build.Pending, build.Cancelled, "superseded by newer build"))
 				pb, err := br.FindByID(ctx, pID)
 				require.NoError(t, err)
 				assert.Equal(t, build.Cancelled, pb.Status)

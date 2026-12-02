@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +31,13 @@ var (
 	// ErrRetryDisabled is returned when attempting to retry a build for a job
 	// that has disable_retry = true.
 	ErrRetryDisabled = errors.New("retries are disabled for this job")
+	// ErrBuildSuperseded is returned when approving a build of a squash_pending
+	// job cancels it because a newer build already covers it.
+	ErrBuildSuperseded = errors.New("build cancelled: superseded by newer build")
 )
+
+const supersededReason = "superseded by newer build"
+
 
 // CreateJobBuild creates a new pending build for the specified job within a unit
 // of work. The build status is always set to pending regardless of the input.
@@ -565,11 +572,10 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 		if pendingOnly && (ob.Status != build.Pending || ob.RetrySourceBuildID != 0) {
 			continue
 		}
-		if ob.Status == build.Pending {
-			err := q.Builds.CancelIfStatus(ctx, ob.ID, build.Pending, "superseded by newer build")
+		if ob.Status != build.Started {
+			err := q.Builds.SetStatusIf(ctx, ob.ID, ob.Status, build.Cancelled, supersededReason)
 			if err == nil {
-				q.logger.Info("cancelled older build",
-					"pipeline", pc, "job", jn, "build_number", ob.BuildNumber, "pending_only", pendingOnly)
+				q.recordSuperseded(ctx, tc, pc, jn, ob.BuildNumber)
 				continue
 			}
 			if !errors.Is(err, build.ErrStatusChanged) {
@@ -588,7 +594,7 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 		}
 		wasRunning := ob.Status == build.Started
 		ob.Status = build.Cancelled
-		ob.Error = "superseded by newer build"
+		ob.Error = supersededReason
 		if wasRunning {
 			ob.Duration = time.Since(ob.StartedAt)
 		}
@@ -599,14 +605,21 @@ func (q *PikoCI) cancelOlderBuilds(ctx context.Context, tc, pc, jn string, newBu
 		}
 		if wasRunning && q.GRPCServer != nil {
 			buildID := fmt.Sprintf("%d", ob.ID)
-			if err := q.GRPCServer.CancelBuild(buildID, "superseded by newer build"); err != nil {
+			if err := q.GRPCServer.CancelBuild(buildID, supersededReason); err != nil {
 				q.logger.Debug("gRPC cancel routing failed for superseded build",
 					"build_id", buildID, "error", err)
 			}
 		}
-		q.logger.Info("cancelled older build",
-			"pipeline", pc, "job", jn, "build_number", ob.BuildNumber, "pending_only", pendingOnly)
+		q.recordSuperseded(ctx, tc, pc, jn, ob.BuildNumber)
 	}
+}
+
+// recordSuperseded logs and audits a build cancelled as superseded.
+func (q *PikoCI) recordSuperseded(ctx context.Context, tc, pc, jn, buildNumber string) {
+	q.logger.Info("cancelled superseded build",
+		"pipeline", pc, "job", jn, "build_number", buildNumber)
+	q.audit(ctx, tc, auditlog.JobCancelled, "job", pc+"/"+jn,
+		map[string]interface{}{"pipeline": pc, "build_number": buildNumber, "reason": supersededReason})
 }
 
 // notifyNextPendingBuild finds the oldest pending build for the job and sends a
@@ -810,28 +823,41 @@ func (q *PikoCI) evaluateJobDownstream(ctx context.Context, tc, pn, completedJob
 	var createdBuildNumber string
 	var createdStatus build.Status
 	err := q.StartUoW(ctx, func(uow unitwork.UnitOfWork) error {
-		pending, err := uow.Builds().FindOldestPending(ctx, tc, pn, j.Name)
-		if err != nil {
-			return fmt.Errorf("FindOldestPending: %w", err)
-		}
-		if pending != nil {
-			if !j.SquashPending {
-				return nil
-			}
-			pinned, err := uow.Builds().FindGetVersions(ctx, pending.ID)
+		if j.SquashPending {
+			// Only create a build that is strictly newer than every queued
+			// one, so squashing never drops a newer version for an older one.
+			active, err := uow.Builds().FindActiveBuilds(ctx, tc, pn, j.Name, math.MaxUint32)
 			if err != nil {
-				return fmt.Errorf("FindGetVersions: %w", err)
+				return fmt.Errorf("FindActiveBuilds: %w", err)
 			}
-			newer := false
-			for _, c := range candidates {
-				if c.versionID < pinned[c.stepName] {
+			for _, ab := range active {
+				if ab.Status == build.Started || ab.RetrySourceBuildID != 0 {
+					continue
+				}
+				pinned, err := uow.Builds().FindGetVersions(ctx, ab.ID)
+				if err != nil {
+					return fmt.Errorf("FindGetVersions: %w", err)
+				}
+				newer := false
+				for _, c := range candidates {
+					pv, ok := pinned[c.stepName]
+					if !ok || c.versionID < pv {
+						return nil
+					}
+					if c.versionID > pv {
+						newer = true
+					}
+				}
+				if !newer {
 					return nil
 				}
-				if c.versionID > pinned[c.stepName] {
-					newer = true
-				}
 			}
-			if !newer {
+		} else {
+			pending, err := uow.Builds().FindOldestPending(ctx, tc, pn, j.Name)
+			if err != nil {
+				return fmt.Errorf("FindOldestPending: %w", err)
+			}
+			if pending != nil {
 				return nil
 			}
 		}
