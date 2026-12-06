@@ -2,6 +2,7 @@ package mysql_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -348,4 +349,85 @@ func TestRequestCheck_NotFound(t *testing.T) {
 	err := rr.RequestCheck(context.Background(), "main", "nope", "git.nope", time.Now())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
+}
+
+func TestDeleteOldVersions(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+
+	res, err := db.ExecContext(ctx, `INSERT INTO pipelines (team_id, name, canonical) VALUES (1, 'dov-pipe', 'dov-pipe')`)
+	require.NoError(t, err)
+	ppID, _ := res.LastInsertId()
+
+	insertResource := func(canonical string) int64 {
+		res, err := db.ExecContext(ctx, `INSERT INTO resources (pipeline_id, name, type, canonical, tags, cache) VALUES (?, ?, 'cron', ?, '', 0)`, ppID, canonical, canonical)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	tickID := insertResource("cron.tick")
+	otherID := insertResource("cron.other")
+
+	// Ten ticks, oldest first; the first four are each referenced in a different way.
+	var tick []int64
+	for i := 0; i < 10; i++ {
+		res, err := db.ExecContext(ctx, `INSERT INTO resource_versions (resource_id, version) VALUES (?, ?)`, tickID, fmt.Sprintf(`{"n":%d}`, i))
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		tick = append(tick, id)
+	}
+	res, err = db.ExecContext(ctx, `INSERT INTO resource_versions (resource_id, version) VALUES (?, '{"n":0}')`, otherID)
+	require.NoError(t, err)
+	otherVersion, _ := res.LastInsertId()
+
+	res, err = db.ExecContext(ctx, `INSERT INTO jobs (pipeline_id, name, baseline_version_id) VALUES (?, 'train', ?)`, ppID, tick[1])
+	require.NoError(t, err)
+	jobID, _ := res.LastInsertId()
+	_, err = db.ExecContext(ctx, `INSERT INTO builds (job_id, status, build_number, version_id) VALUES (?, 'succeeded', '1', ?)`, jobID, tick[0])
+	require.NoError(t, err)
+	res, err = db.ExecContext(ctx, `INSERT INTO builds (job_id, status, build_number) VALUES (?, 'succeeded', '2')`, jobID)
+	require.NoError(t, err)
+	buildID, _ := res.LastInsertId()
+	_, err = db.ExecContext(ctx, `INSERT INTO build_get_versions (build_id, step_name, version_id) VALUES (?, 'tick', ?)`, buildID, tick[2])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE resources SET pinned_version_id = ?, retrigger_version_id = ? WHERE id = ?`, tick[3], tick[4], otherID)
+	require.NoError(t, err)
+
+	rr := mysql.NewResourceRepository(db, mysql.Mem)
+
+	ids := func(resourceID int64) []int64 {
+		rows, err := db.QueryContext(ctx, `SELECT id FROM resource_versions WHERE resource_id = ? ORDER BY id`, resourceID)
+		require.NoError(t, err)
+		defer rows.Close()
+		var out []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			out = append(out, id)
+		}
+		return out
+	}
+
+	t.Run("GIVEN fewer versions than keep WHEN pruning THEN nothing is deleted", func(t *testing.T) {
+		n, err := rr.DeleteOldVersions(ctx, "main", "dov-pipe", "cron.tick", 10)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		assert.Len(t, ids(tickID), 10)
+	})
+
+	t.Run("GIVEN ten versions WHEN keeping three THEN only unreferenced old versions go", func(t *testing.T) {
+		n, err := rr.DeleteOldVersions(ctx, "main", "dov-pipe", "cron.tick", 3)
+		require.NoError(t, err)
+		// Kept: newest three (7,8,9), the build (0), baseline (1), get step (2), pin (3) and retrigger (4).
+		// Deleted: 5, 6.
+		assert.Equal(t, int64(2), n)
+		assert.Equal(t, append(append([]int64{}, tick[0:5]...), tick[7:]...), ids(tickID))
+		assert.Equal(t, []int64{otherVersion}, ids(otherID), "other resources keep their versions")
+	})
+
+	t.Run("GIVEN an unknown resource WHEN pruning THEN nothing is deleted", func(t *testing.T) {
+		n, err := rr.DeleteOldVersions(ctx, "main", "dov-pipe", "cron.nope", 1)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+	})
 }

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`--keep-versions` server flag**: keeps the newest N versions of each resource and deletes older ones when a new version is created, except versions a build, a build's get step, a job baseline or a pin still references. A `cron` resource on a one-minute schedule adds 1,440 versions a day; the version list of such a resource grew without bound and made the API response slow. `0` (default) keeps every version.
 - **Default check interval**: `--default-check-interval` sets the check schedule for resources with no `check_interval`, so busy servers can poll less often. `cron` resources keep `@every 1m`, and the API returns the schedule in force as `effective_check_interval`. ([#719](https://github.com/PikoCI/pikoci/issues/719))
 - **`squash_pending` on jobs**: when `true`, a new pending build cancels the job's older pending builds, so a job with a frequent trigger and a long run (e.g. `cron` every minute) does not pile up a queue; running, waiting-for-approval and retry builds are kept.
 

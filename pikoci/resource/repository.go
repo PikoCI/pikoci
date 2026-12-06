@@ -51,6 +51,11 @@ type Repository interface {
 
 	// CreateVersion persists a new version for the given resource, returning the version ID.
 	CreateVersion(ctx context.Context, tc, pn, rCan string, v Version) (uint32, error)
+	// DeleteOldVersions deletes the versions of the given resource that are older
+	// than its newest keep versions, except versions still referenced by a build,
+	// a build's get step, a job baseline or a pin/retrigger of a resource.
+	// It returns the number of deleted versions.
+	DeleteOldVersions(ctx context.Context, tc, pn, rCan string, keep int) (int64, error)
 	// FilterVersions returns a paginated list of versions for the given resource.
 	FilterVersions(ctx context.Context, tc, pn, rCan string, before *uint32, after *uint32, limit uint32) ([]*Version, error)
 	// FindVersionByID retrieves a single version by its ID, also returning
