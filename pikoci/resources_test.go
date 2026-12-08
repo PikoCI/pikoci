@@ -2,6 +2,7 @@ package pikoci_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -585,4 +586,48 @@ func TestTriggerResourceVersion_AnotherVersionPending(t *testing.T) {
 
 	err := s.S.TriggerResourceVersion(ctx, "main", "my-pipeline", "git.repo", 12)
 	require.ErrorIs(t, err, resource.ErrRetriggerPending, "the user must be told instead of the click being dropped")
+}
+
+func TestCreateResourceVersion_KeepVersions_DeletesOldVersions(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	s.P.KeepVersions = 200
+	ctx := context.TODO()
+
+	s.Resources.EXPECT().CreateVersion(ctx, "main", "my-pipeline", "cron.tick", gomock.Any()).
+		Return(uint32(9), nil)
+	s.Resources.EXPECT().DeleteOldVersions(ctx, "main", "my-pipeline", "cron.tick", 200).
+		Return(int64(4), nil)
+
+	v, err := s.S.CreateResourceVersion(ctx, "main", "my-pipeline", "cron.tick", resource.Version{})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(9), v.ID)
+}
+
+func TestCreateResourceVersion_KeepVersions_DeleteFailureKeepsNewVersion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	s.P.KeepVersions = 200
+	ctx := context.TODO()
+
+	s.Resources.EXPECT().CreateVersion(ctx, "main", "my-pipeline", "cron.tick", gomock.Any()).
+		Return(uint32(9), nil)
+	s.Resources.EXPECT().DeleteOldVersions(ctx, "main", "my-pipeline", "cron.tick", 200).
+		Return(int64(0), errors.New("database is locked"))
+
+	v, err := s.S.CreateResourceVersion(ctx, "main", "my-pipeline", "cron.tick", resource.Version{})
+	require.NoError(t, err)
+	assert.Equal(t, uint32(9), v.ID)
+}
+
+func TestCreateResourceVersion_KeepVersionsZero_DeletesNothing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Resources.EXPECT().CreateVersion(ctx, "main", "my-pipeline", "cron.tick", gomock.Any()).
+		Return(uint32(9), nil)
+
+	_, err := s.S.CreateResourceVersion(ctx, "main", "my-pipeline", "cron.tick", resource.Version{})
+	require.NoError(t, err)
 }

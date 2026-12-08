@@ -466,6 +466,48 @@ func (r *ResourceRepository) CreateVersion(ctx context.Context, tc, pn, rCan str
 	return id, nil
 }
 
+func (r *ResourceRepository) DeleteOldVersions(ctx context.Context, tc, pn, rCan string, keep int) (int64, error) {
+	// The newest version beyond the kept ones; it and every older version may go.
+	// Two statements, as MySQL refuses a DELETE whose subquery reads the same table.
+	var resourceID, cutoffID uint32
+	err := r.querier.QueryRowContext(ctx, `
+		SELECT rv.resource_id, rv.id
+		FROM resource_versions AS rv
+		JOIN resources AS r
+			ON rv.resource_id = r.id
+		JOIN pipelines AS p
+			ON r.pipeline_id = p.id
+		JOIN teams AS t
+			ON p.team_id = t.id
+		WHERE t.canonical = ? AND p.canonical = ? AND r.canonical = ?
+		ORDER BY rv.id DESC
+		LIMIT 1 OFFSET ?
+	`, tc, pn, rCan, keep).Scan(&resourceID, &cutoffID)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to find the oldest kept version: %w", err)
+	}
+
+	// NOT EXISTS, not NOT IN: the referencing columns are nullable.
+	res, err := r.querier.ExecContext(ctx, `
+		DELETE
+		FROM resource_versions
+		WHERE resource_id = ? AND id <= ?
+		  AND NOT EXISTS (SELECT 1 FROM builds WHERE builds.version_id = resource_versions.id)
+		  AND NOT EXISTS (SELECT 1 FROM build_get_versions WHERE build_get_versions.version_id = resource_versions.id)
+		  AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.baseline_version_id = resource_versions.id)
+		  AND NOT EXISTS (SELECT 1 FROM resources
+		                  WHERE resources.pinned_version_id = resource_versions.id
+		                     OR resources.retrigger_version_id = resource_versions.id)
+	`, resourceID, cutoffID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete old versions: %w", err)
+	}
+	return res.RowsAffected()
+}
+
 func (r *ResourceRepository) FilterVersions(ctx context.Context, tc, pn, rCan string, before *uint32, after *uint32, limit uint32) ([]*resource.Version, error) {
 	query := `
 		SELECT rv.id, rv.version

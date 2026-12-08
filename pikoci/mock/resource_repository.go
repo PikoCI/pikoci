@@ -101,6 +101,21 @@ func (mr *ResourceRepositoryMockRecorder) Delete(ctx, tc, pn, rCan any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Delete", reflect.TypeOf((*ResourceRepository)(nil).Delete), ctx, tc, pn, rCan)
 }
 
+// DeleteOldVersions mocks base method.
+func (m *ResourceRepository) DeleteOldVersions(ctx context.Context, tc, pn, rCan string, keep int) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteOldVersions", ctx, tc, pn, rCan, keep)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteOldVersions indicates an expected call of DeleteOldVersions.
+func (mr *ResourceRepositoryMockRecorder) DeleteOldVersions(ctx, tc, pn, rCan, keep any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteOldVersions", reflect.TypeOf((*ResourceRepository)(nil).DeleteOldVersions), ctx, tc, pn, rCan, keep)
+}
+
 // Filter mocks base method.
 func (m *ResourceRepository) Filter(ctx context.Context, tc, pn string) ([]*resource.Resource, error) {
 	m.ctrl.T.Helper()

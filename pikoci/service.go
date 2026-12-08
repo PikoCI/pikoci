@@ -397,6 +397,10 @@ type PikoCI struct {
 	// check_interval. New sets it to scheduler.DefaultCheckInterval.
 	DefaultCheckInterval string
 
+	// KeepVersions is how many versions each resource keeps; older unreferenced
+	// versions are deleted when a new one is created. Zero keeps every version.
+	KeepVersions int
+
 	// GRPCServer is set by the server command to enable cancellation routing
 	// via gRPC streams. It is nil when no gRPC server is running.
 	GRPCServer interface {

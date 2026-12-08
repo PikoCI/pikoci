@@ -30,8 +30,26 @@ func (q *PikoCI) CreateResourceVersion(ctx context.Context, tc, pc, rCan string,
 	}
 
 	v.ID = id
+	q.pruneOldVersions(ctx, tc, pc, rCan)
 
 	return &v, nil
+}
+
+// pruneOldVersions deletes the resource's versions beyond the newest KeepVersions
+// (--keep-versions). Zero keeps every version. A failure is logged: the new
+// version stands either way.
+func (q *PikoCI) pruneOldVersions(ctx context.Context, tc, pc, rCan string) {
+	if q.KeepVersions <= 0 {
+		return
+	}
+	n, err := q.Resources.DeleteOldVersions(ctx, tc, pc, rCan, q.KeepVersions)
+	if err != nil {
+		q.logger.Error("failed to delete old versions", "pipeline", pc, "resource", rCan, "error", err)
+		return
+	}
+	if n > 0 {
+		q.logger.Info("deleted old versions", "pipeline", pc, "resource", rCan, "count", n, "keep", q.KeepVersions)
+	}
 }
 
 // ListResourceVersions returns paginated versions for a resource, supporting
