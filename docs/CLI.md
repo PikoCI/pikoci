@@ -128,6 +128,19 @@ pikoci client -u localhost:8080 pipelines rename -n my-pipeline --new-name new-p
 | `--name` | `-n`, `-pn` | **yes** | Current pipeline name |
 | `--new-name` | | **yes** | New name for the pipeline |
 
+#### pipelines pause / unpause
+
+Pause a pipeline and all its jobs, or unpause them again. See [Pause](Pause.md).
+
+```bash
+pikoci client -u localhost:8080 pipelines pause -n my-pipeline
+pikoci client -u localhost:8080 pipelines unpause -n my-pipeline
+```
+
+| Flag | Alias | Required | Description |
+|------|-------|----------|-------------|
+| `--name` | `-n`, `-pn` | **yes** | Pipeline name |
+
 ### jobs
 
 Job management commands. Require `--team-canonical` and `--pipeline-name`.
@@ -160,6 +173,19 @@ pikoci client -u localhost:8080 jobs trigger -tc main -pn my-pipeline -n deploy 
 |------|-------|----------|-------------|
 | `--job-name` | `-n`, `-jn` | **yes** | Job name |
 | `--input` | | no | Input values in `key=value` format (repeatable) |
+
+#### jobs pause / unpause
+
+Pause or unpause a single job. See [Pause](Pause.md).
+
+```bash
+pikoci client -u localhost:8080 jobs pause -tc main -pn my-pipeline -n my-job
+pikoci client -u localhost:8080 jobs unpause -tc main -pn my-pipeline -n my-job
+```
+
+| Flag | Alias | Required | Description |
+|------|-------|----------|-------------|
+| `--job-name` | `-n`, `-jn` | **yes** | Job name |
 
 ### users
 

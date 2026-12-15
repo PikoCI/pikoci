@@ -24,6 +24,8 @@ func TestCommandTree(t *testing.T) {
 		subcommands []string
 	}{
 		{clientCmd, "client", []string{"login", "pipelines", "jobs", "users", "teams", "builds", "resources", "triggers", "export", "secrets"}},
+		{pipelinesCmd, "pipelines", []string{"create", "update", "list", "get", "graph", "delete", "rename", "pause", "unpause"}},
+		{jobsCmd, "jobs", []string{"get", "trigger", "pause", "unpause"}},
 		{usersCmd, "users", []string{"create", "list", "update", "delete", "change-password"}},
 		{teamsCmd, "teams", []string{"create", "list", "get", "update", "delete", "members"}},
 		{teamsMembersCmd, "members", []string{"create", "update", "delete"}},
@@ -71,6 +73,10 @@ func TestRequiredFlags(t *testing.T) {
 		{"resources webhook-regenerate", resourcesWebhookRegenerateCmd, []string{"resource-canonical"}},
 		{"triggers create", triggersCreateCmd, []string{"name", "version"}},
 		{"triggers list", triggersListCmd, []string{"name"}},
+		{"pipelines pause", pipelinesPauseCmd, []string{"name"}},
+		{"pipelines unpause", pipelinesUnpauseCmd, []string{"name"}},
+		{"jobs pause", jobsPauseCmd, []string{"job-name"}},
+		{"jobs unpause", jobsUnpauseCmd, []string{"job-name"}},
 		{"export", exportCmd, []string{"output"}},
 	}
 
@@ -97,6 +103,7 @@ func TestPersistentFlags(t *testing.T) {
 		{"builds persistent flags", buildsCmd, buildsListCmd, []string{"team-canonical", "pipeline-name", "job-name"}},
 		{"resources persistent flags", resourcesCmd, resourcesGetCmd, []string{"team-canonical", "pipeline-name"}},
 		{"triggers persistent flags", triggersCmd, triggersCreateCmd, []string{"team-canonical"}},
+		{"jobs persistent flags", jobsCmd, jobsPauseCmd, []string{"team-canonical", "pipeline-name"}},
 		{"members persistent flags", teamsMembersCmd, teamsMembersCreateCmd, []string{"team-canonical"}},
 	}
 

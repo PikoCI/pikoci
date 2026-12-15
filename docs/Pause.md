@@ -39,4 +39,11 @@ POST /teams/{tc}/pipelines/{pc}/jobs/{jn}/unpause
 
 ## CLI
 
-CLI commands for pause/unpause are not yet implemented. Use the API endpoints above directly, or the UI buttons.
+```bash
+pikoci client -u localhost:8080 pipelines pause -n my-pipeline
+pikoci client -u localhost:8080 pipelines unpause -n my-pipeline
+pikoci client -u localhost:8080 jobs pause -tc main -pn my-pipeline -n my-job
+pikoci client -u localhost:8080 jobs unpause -tc main -pn my-pipeline -n my-job
+```
+
+All four need the Write role on the team. See [CLI](CLI.md) for the flags.
