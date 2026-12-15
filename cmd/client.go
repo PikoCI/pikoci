@@ -132,6 +132,8 @@ func init() {
 	pipelinesCmd.AddCommand(pipelinesGraphCmd)
 	pipelinesCmd.AddCommand(pipelinesDeleteCmd)
 	pipelinesCmd.AddCommand(pipelinesRenameCmd)
+	pipelinesCmd.AddCommand(pipelinesPauseCmd)
+	pipelinesCmd.AddCommand(pipelinesUnpauseCmd)
 }
 
 var pipelinesCreateCmd = &cobra.Command{
@@ -417,6 +419,47 @@ func init() {
 	pipelinesRenameCmd.MarkFlagRequired("new-name")
 }
 
+// newPipelinePauseCmd builds the pipelines pause and unpause commands, which
+// differ only in the client call and the wording.
+func newPipelinePauseCmd(use, short, verb string, call func(c *client.Client, cmd *cobra.Command, tc, pn string) error) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			url, _ := cmd.Flags().GetString("url")
+			jwt, _ := cmd.Flags().GetString("jwt")
+			tc, _ := cmd.Flags().GetString("team-canonical")
+			name, _ := cmd.Flags().GetString("name")
+
+			pCan := utils.Canonicalize(name)
+
+			c, err := newClientWithConfig(url, jwt)
+			if err != nil {
+				return fmt.Errorf("failed to initialize client with url %q: %w", url, err)
+			}
+
+			if err := call(c, cmd, tc, pCan); err != nil {
+				return fmt.Errorf("failed to %s Pipeline %q: %w", verb, name, err)
+			}
+
+			return nil
+		},
+	}
+	cmd.Flags().StringP("name", "n", "", "Name of the Pipeline")
+	cmd.MarkFlagRequired("name")
+	return cmd
+}
+
+var pipelinesPauseCmd = newPipelinePauseCmd("pause", "Pauses a PikoCI Pipeline and all its Jobs", "pause",
+	func(c *client.Client, cmd *cobra.Command, tc, pn string) error {
+		return c.PausePipeline(cmd.Context(), tc, pn)
+	})
+
+var pipelinesUnpauseCmd = newPipelinePauseCmd("unpause", "Unpauses a PikoCI Pipeline and all its Jobs", "unpause",
+	func(c *client.Client, cmd *cobra.Command, tc, pn string) error {
+		return c.UnpausePipeline(cmd.Context(), tc, pn)
+	})
+
 // jobs
 var jobsCmd = &cobra.Command{
 	Use:   "jobs",
@@ -431,6 +474,8 @@ func init() {
 
 	jobsCmd.AddCommand(jobsGetCmd)
 	jobsCmd.AddCommand(jobsTriggerCmd)
+	jobsCmd.AddCommand(jobsPauseCmd)
+	jobsCmd.AddCommand(jobsUnpauseCmd)
 }
 
 var jobsGetCmd = &cobra.Command{
@@ -507,6 +552,47 @@ func init() {
 	jobsTriggerCmd.MarkFlagRequired("job-name")
 	jobsTriggerCmd.Flags().StringSlice("input", nil, "Input values in key=value format (repeatable)")
 }
+
+// newJobPauseCmd builds the jobs pause and unpause commands, which differ
+// only in the client call and the wording.
+func newJobPauseCmd(use, short, verb string, call func(c *client.Client, cmd *cobra.Command, tc, pn, jn string) error) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			url, _ := cmd.Flags().GetString("url")
+			jwt, _ := cmd.Flags().GetString("jwt")
+			tc, _ := cmd.Flags().GetString("team-canonical")
+			pn, _ := cmd.Flags().GetString("pipeline-name")
+			pn = utils.Canonicalize(pn)
+			jn, _ := cmd.Flags().GetString("job-name")
+
+			c, err := newClientWithConfig(url, jwt)
+			if err != nil {
+				return fmt.Errorf("failed to initialize client with url %q: %w", url, err)
+			}
+
+			if err := call(c, cmd, tc, pn, jn); err != nil {
+				return fmt.Errorf("failed to %s Job %q from Pipeline %q: %w", verb, jn, pn, err)
+			}
+
+			return nil
+		},
+	}
+	cmd.Flags().StringP("job-name", "n", "", "Name of the Job")
+	cmd.MarkFlagRequired("job-name")
+	return cmd
+}
+
+var jobsPauseCmd = newJobPauseCmd("pause", "Pauses a PikoCI Pipeline Job", "pause",
+	func(c *client.Client, cmd *cobra.Command, tc, pn, jn string) error {
+		return c.PauseJob(cmd.Context(), tc, pn, jn)
+	})
+
+var jobsUnpauseCmd = newJobPauseCmd("unpause", "Unpauses a PikoCI Pipeline Job", "unpause",
+	func(c *client.Client, cmd *cobra.Command, tc, pn, jn string) error {
+		return c.UnpauseJob(cmd.Context(), tc, pn, jn)
+	})
 
 func newClientWithConfig(url, jwt string) (*client.Client, error) {
 	c, err := client.New(url, jwt)
