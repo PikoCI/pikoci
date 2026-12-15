@@ -1783,6 +1783,11 @@ func (q *PikoCI) PausePipeline(ctx context.Context, tc, pCan string) error {
 	} else if !utils.ValidateCanonical(pCan) {
 		return fmt.Errorf("invalid Pipeline Canonical format %q", pCan)
 	}
+	// The bulk update matches zero rows for an unknown pipeline, so check it
+	// exists first instead of reporting success.
+	if _, err := q.Pipelines.Find(ctx, tc, pCan); err != nil {
+		return fmt.Errorf("failed to get Pipeline %q: %w", pCan, err)
+	}
 	err := q.Jobs.PauseAll(ctx, tc, pCan)
 	if err != nil {
 		return err
@@ -1797,6 +1802,11 @@ func (q *PikoCI) UnpausePipeline(ctx context.Context, tc, pCan string) error {
 		return fmt.Errorf("invalid Team Canonical format %q", tc)
 	} else if !utils.ValidateCanonical(pCan) {
 		return fmt.Errorf("invalid Pipeline Canonical format %q", pCan)
+	}
+	// The bulk update matches zero rows for an unknown pipeline, so check it
+	// exists first instead of reporting success.
+	if _, err := q.Pipelines.Find(ctx, tc, pCan); err != nil {
+		return fmt.Errorf("failed to get Pipeline %q: %w", pCan, err)
 	}
 	err := q.Jobs.UnpauseAll(ctx, tc, pCan)
 	if err != nil {
