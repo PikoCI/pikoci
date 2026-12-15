@@ -8,6 +8,7 @@ import (
 	"github.com/pikoci/pikoci/pikoci"
 	"github.com/pikoci/pikoci/pikoci/auditlog"
 	"github.com/pikoci/pikoci/pikoci/mock"
+	"github.com/pikoci/pikoci/pikoci/pipeline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -166,6 +167,7 @@ func TestAudit_ActorFromContext(t *testing.T) {
 	alr.EXPECT().Create(gomock.Any(), "main",
 		entryMatcher{action: auditlog.PipelinePaused, actor: "alice"}).Return(nil)
 
+	s.Pipelines.EXPECT().Find(gomock.Any(), "main", "my-pipe").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().PauseAll(gomock.Any(), "main", "my-pipe").Return(nil)
 
 	err := s.S.PausePipeline(ctx, "main", "my-pipe")
@@ -184,6 +186,7 @@ func TestAudit_DefaultActorIsSystem(t *testing.T) {
 	alr.EXPECT().Create(gomock.Any(), "main",
 		entryMatcher{action: auditlog.PipelinePaused, actor: "system"}).Return(nil)
 
+	s.Pipelines.EXPECT().Find(gomock.Any(), "main", "my-pipe").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().PauseAll(gomock.Any(), "main", "my-pipe").Return(nil)
 
 	err := s.S.PausePipeline(ctx, "main", "my-pipe")
@@ -202,6 +205,7 @@ func TestAudit_FireAndForget(t *testing.T) {
 	// Audit Create fails, but service method should still succeed
 	alr.EXPECT().Create(gomock.Any(), "main", gomock.Any()).Return(fmt.Errorf("db write failed"))
 
+	s.Pipelines.EXPECT().Find(gomock.Any(), "main", "my-pipe").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().PauseAll(gomock.Any(), "main", "my-pipe").Return(nil)
 
 	err := s.S.PausePipeline(ctx, "main", "my-pipe")
@@ -216,6 +220,7 @@ func TestAudit_NilAuditLogs(t *testing.T) {
 	// Set AuditLogs to nil — audit should silently skip
 	s.P.AuditLogs = nil
 
+	s.Pipelines.EXPECT().Find(gomock.Any(), "main", "my-pipe").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().PauseAll(gomock.Any(), "main", "my-pipe").Return(nil)
 
 	err := s.S.PausePipeline(ctx, "main", "my-pipe")

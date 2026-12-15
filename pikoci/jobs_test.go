@@ -2,12 +2,14 @@ package pikoci_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/pikoci/pikoci/pikoci/build"
 	"github.com/pikoci/pikoci/pikoci/job"
+	"github.com/pikoci/pikoci/pikoci/pipeline"
 	"github.com/pikoci/pikoci/pikoci/resource"
 	"go.uber.org/mock/gomock"
 )
@@ -289,6 +291,7 @@ func TestPausePipeline_PausesAllJobs(t *testing.T) {
 	s := newService(ctrl)
 	ctx := context.TODO()
 
+	s.Pipelines.EXPECT().Find(ctx, "main", "pp").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().PauseAll(ctx, "main", "pp").Return(nil)
 
 	err := s.S.PausePipeline(ctx, "main", "pp")
@@ -300,8 +303,33 @@ func TestUnpausePipeline_UnpausesAllJobs(t *testing.T) {
 	s := newService(ctrl)
 	ctx := context.TODO()
 
+	s.Pipelines.EXPECT().Find(ctx, "main", "pp").Return(&pipeline.Pipeline{}, nil)
 	s.Jobs.EXPECT().UnpauseAll(ctx, "main", "pp").Return(nil)
 
 	err := s.S.UnpausePipeline(ctx, "main", "pp")
 	require.NoError(t, err)
+}
+
+func TestPausePipeline_UnknownPipeline(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Pipelines.EXPECT().Find(ctx, "main", "nope").Return(nil, errors.New("pipeline not found"))
+
+	err := s.S.PausePipeline(ctx, "main", "nope")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pipeline not found")
+}
+
+func TestUnpausePipeline_UnknownPipeline(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	s := newService(ctrl)
+	ctx := context.TODO()
+
+	s.Pipelines.EXPECT().Find(ctx, "main", "nope").Return(nil, errors.New("pipeline not found"))
+
+	err := s.S.UnpausePipeline(ctx, "main", "nope")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pipeline not found")
 }
